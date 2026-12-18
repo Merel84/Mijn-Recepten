@@ -1315,7 +1315,7 @@
     // Wie eet mee alleen opslaan als het afwijkt van de agenda; anders volgt de avond de agenda.
     base.aanwezig = sameSet(dayPresent, suggestedPresent(key)) ? [] : dayPresent.slice();
     const andersNote = document.getElementById('dayEditorNotitie').value.trim();
-    const noMeal = (dayMode === 'rest' && !daySelectedBatchId) || (dayMode === 'nieuw' && !daySelectedRecipeId) || (dayMode === 'anders' && !andersNote);
+    const noMeal = (dayMode === 'rest' && !daySelectedBatchId) || (dayMode === 'nieuw' && !daySelectedRecipeId) ;
 
     if (noMeal) {
       // Alleen 'wie eet er mee' aangepast, nog geen maaltijd gekozen.
@@ -1342,7 +1342,8 @@
         });
       }
     } else {
-      Object.assign(base, { type: 'Anders', batchId: '', porties: 0, notitie: andersNote });
+      // Ook zonder tekst opslaan: dan staat er gewoon "Anders" (bv. buiten de deur eten).
+      Object.assign(base, { type: 'Anders', batchId: '', porties: 0, notitie: andersNote || 'Anders' });
       chain = cleanupOrphanBatch(entry);
     }
 
