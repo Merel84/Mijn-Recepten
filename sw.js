@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mijn-recepten-v1';
+const CACHE_NAME = 'mijn-recepten-v2';
 const SHELL_FILES = [
   './index.html',
   './manifest.json',
