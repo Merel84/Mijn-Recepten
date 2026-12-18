@@ -101,6 +101,15 @@
       color: var(--text); font-size: 16.5px; font-family: var(--font-body);
     }
     .search-bar input::placeholder { color: var(--muted-2); }
+    .search-bar input[type=text], .picker-search input[type=text] { height: auto; padding: 0; margin: 0; background: transparent; border-radius: 0; }
+    /* zichtbaar maken dat een knop is ingedrukt / iets is opgeslagen */
+    button:active { transform: scale(0.97); }
+    #toast { position: fixed; left: 50%; bottom: calc(env(safe-area-inset-bottom, 0px) + 110px); transform: translateX(-50%) translateY(20px);
+      background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: 14px; padding: 10px 18px; border-radius: 999px;
+      box-shadow: 0 6px 20px rgba(0,0,0,.35); opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s; z-index: 100; white-space: nowrap; }
+    #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    #toast.err { background: var(--sage); }
+    @media (min-width: 800px) and (hover: hover) and (pointer: fine) { #toast { bottom: 30px; } }
 
     .empty { text-align: center; padding: 56px 16px; color: var(--muted); }
     .empty .emoji { font-size: 34px; margin-bottom: 10px; }
@@ -423,6 +432,7 @@
     <div class="segmented">
       <button id="sortDatumBtn" class="active" onclick="setGeschiedenisSort('datum')">Datum</button>
       <button id="sortRatingBtn" onclick="setGeschiedenisSort('rating')">Beoordeling</button>
+      <button id="sortKidsBtn" onclick="setGeschiedenisSort('kids')">❤ Kids</button>
     </div>
     <div id="geschiedenisList"></div>
   </div>
@@ -520,7 +530,7 @@
         <span class="lbl">Favoriet bij de kids</span>
       </div>
 
-      <button class="primary btn-block" style="margin-bottom:10px" onclick="markGekooktNu()">Gekookt vandaag</button>
+      <button class="primary btn-block" id="gekooktBtn" style="margin-bottom:10px" onclick="markGekooktNu()">Gekookt vandaag</button>
 
       <div class="detail-actions-wrap" id="detailActions"></div>
     </div>
@@ -563,7 +573,7 @@
     <div id="dayModeNieuw" style="display:none">
       <div class="picker-search">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--muted-2)" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"><path d="m21 21-4.34-4.34"></path><circle cx="11" cy="11" r="8"></circle></svg>
-        <input type="text" id="dayEditorRecipeSearch" placeholder="Zoek een recept..." oninput="renderDayEditorRecipePicker()">
+        <input type="text" id="dayEditorRecipeSearch" placeholder="Zoek in al je recepten..." oninput="renderDayEditorRecipePicker()">
       </div>
       <div class="picker-list" id="dayEditorRecipePicker"></div>
       <div class="portions-row">
@@ -642,6 +652,7 @@
   </div>
 </div>
 
+<div id="toast"></div>
 <div id="nav">
   <button data-screen="kandidaten" onclick="showScreen('kandidaten')">
     <span class="icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round"><path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"></path></svg></span>
@@ -685,7 +696,27 @@
     }
   }
 
+  let toastTimer = null;
+  function toast(msg, isErr) {
+    const el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('err', !!isErr);
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.remove('show'), isErr ? 3500 : 1600);
+  }
+  const SILENT_FNS = ['getAll', 'getAvailability', 'getRecipes', 'getPlanning'];
+
   function callApi(fn, payload) {
+    if (SILENT_FNS.indexOf(fn) === -1) toast('Opslaan…');
+    return callApiRaw(fn, payload).then(function(r) {
+      if (SILENT_FNS.indexOf(fn) === -1) toast('✓ Opgeslagen');
+      return r;
+    });
+  }
+
+  function callApiRaw(fn, payload) {
     return fetch(API_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
@@ -733,22 +764,56 @@
     renderGeschiedenis();
   }
 
+  // Laatste keer gekookt: 'Gekookt vandaag' óf de kookdag van een batch tot en met vandaag.
+  // Alles wat ooit is ingepland telt als gekookt.
+  function lastCooked(r) {
+    const tk = toDateKey(new Date());
+    let best = r.datumGekookt ? toDateKey(new Date(r.datumGekookt)) : '';
+    (typeof batches !== 'undefined' ? batches : []).forEach(b => {
+      if (b.recipeId === r.id && b.kookDatum <= tk && b.kookDatum > best) best = b.kookDatum;
+    });
+    return best; // 'yyyy-mm-dd' of ''
+  }
+  function everPlanned(r) { return !!r.datumGekookt || batches.some(b => b.recipeId === r.id); }
+
   function escapeHtml(s) {
     return String(s || '').replace(/[&<>"']/g, function(c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
 
+  // Haalt het echte adres uit een Google-doorverwijslink (google.com/url?q=...).
+  function realLink(link) {
+    if (!link) return '';
+    link = String(link).trim();
+    try {
+      const u = new URL(link);
+      if (/(^|\.)google\./i.test(u.hostname)) {
+        const q = u.searchParams.get('q') || u.searchParams.get('url');
+        if (q && /^https?:\/\//i.test(q) && u.pathname.indexOf('/search') !== 0) return q;
+      }
+    } catch (e) {}
+    return link;
+  }
+  function isGoogleSearch(link) {
+    try { const u = new URL(realLink(link)); return /(^|\.)google\./i.test(u.hostname); } catch (e) { return false; }
+  }
   function extractDomain(link) {
     if (!link) return '';
-    return link.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0];
+    return realLink(link).replace(/^https?:\/\//i, '').replace(/^www\./i, '').split('/')[0];
+  }
+  // Leesbaar label voor de bronlink: "Recept · ah.nl", of "Zoek ... op Google".
+  function linkLabel(r) {
+    if (!r.link) return '';
+    if (isGoogleSearch(r.link)) return 'Zoek "' + r.titel + '" op Google';
+    return r.titel + ' · ' + extractDomain(r.link);
   }
 
   /* ---- Kandidaten ---- */
 
   function renderKandidaten() {
     const q = (document.getElementById('candidateSearch').value || '').trim().toLowerCase();
-    const all = recipes.filter(r => r.status === 'Kandidaat');
+    const all = recipes.filter(r => r.status === 'Kandidaat' && !everPlanned(r));
     const list = all.filter(r => !q || r.titel.toLowerCase().includes(q));
     document.getElementById('candidateCountLabel').textContent =
       all.length === 0 ? 'Geen nieuwe recepten' : all.length + ' ' + (all.length === 1 ? 'nieuw recept' : 'nieuwe recepten') + ' om te proberen';
@@ -780,7 +845,7 @@
         '<div class="card-title">' + escapeHtml(r.titel) + '</div>' +
         '<div class="card-meta"><span>' + r.aantalPersonenBasis + ' pers.</span>' +
         (r.bereidingstijd ? '<span>⏱ ' + escapeHtml(r.bereidingstijd) + '</span>' : '') + '</div>' +
-        (domain ? '<div class="card-source">🔗 ' + escapeHtml(domain) + '</div>' : '') +
+        (domain ? '<div class="card-source">🔗 ' + escapeHtml(isGoogleSearch(r.link) ? 'Zoeken op Google' : domain) + '</div>' : '') +
         '</div>' + actions + '</div>';
     }).join('');
   }
@@ -801,6 +866,7 @@
   }
 
   function onServerError(err) {
+    toast('Opslaan mislukt', true);
     alert('Er ging iets mis: ' + (err && err.message ? err.message : err));
   }
 
@@ -872,6 +938,14 @@
     return allNames().filter(n => weg.indexOf(n) === -1);
   }
   function avondOn(key) { return avonden.find(a => a.datum === key); }
+  // Wie eet er mee: zelf aangepast (opgeslagen bij de avond) gaat vóór de agenda.
+  function presentFor(key) {
+    const e = avondOn(key);
+    return e && e.aanwezig && e.aanwezig.length ? e.aanwezig.slice() : suggestedPresent(key);
+  }
+  function awayFor(key) { const p = presentFor(key); return allNames().filter(n => p.indexOf(n) === -1); }
+  function sameSet(a, b) { return a.slice().sort().join(',') === b.slice().sort().join(','); }
+  function hasMeal(e) { return !!e && (e.type === 'Batch' || e.type === 'Anders'); }
   function batchById(id) { return batches.find(b => b.id === id); }
   function recipeById(id) { return recipes.find(r => r.id === id); }
   function batchTitle(b) { const r = b && recipeById(b.recipeId); return r ? r.titel : '(verwijderd recept)'; }
@@ -922,10 +996,13 @@
 
   function calSummaryHtml(key) {
     const a = availability[key];
-    if (!a) return availabilityError ? '' : '<span>agenda laden…</span>';
+    const own = avondOn(key);
+    if (!a && !(own && own.aanwezig.length)) return availabilityError ? '' : '<span>agenda laden…</span>';
     const parts = [];
-    if (!a.weg.length) parts.push('<span class="home">● iedereen thuis</span>');
-    else parts.push('<span class="away">● ' + escapeHtml(a.weg.join(' & ')) + ' weg</span>');
+    const weg = awayFor(key);
+    if (!weg.length) parts.push('<span class="home">● iedereen thuis</span>');
+    else parts.push('<span class="away">● ' + escapeHtml(weg.join(' & ')) + ' weg</span>');
+    if (!a) return parts.join(' · ');
     a.afspraken.forEach(ev => {
       const t = (ev.tijd ? ev.tijd + ' ' : '') + ev.titel;
       const icon = ev.telt ? '' : (ev.eetThuis ? '🏠 ' : (ev.heleDag ? '📅 ' : '❔ '));
@@ -965,8 +1042,10 @@
       }).join('');
 
     // Gekozen recepten zonder (toekomstige) batch
-    const plannedRecipeIds = new Set(batches.filter(b => b.kookDatum >= tk).map(b => b.recipeId));
-    const unscheduled = recipes.filter(r => r.status === 'Actief' && !plannedRecipeIds.has(r.id));
+    // Alleen nieuw gekozen recepten die je nog nooit gekookt of ingepland hebt. Recepten die je al
+    // eens gemaakt hebt blijven gewoon te kiezen via een avond → "Nieuw koken".
+    const everBatched = new Set(batches.map(b => b.recipeId));
+    const unscheduled = recipes.filter(r => r.status === 'Actief' && !everPlanned(r));
     document.getElementById('planningUnscheduled').innerHTML = !unscheduled.length ? '' :
       '<div class="section-label">Gekozen, nog niet ingepland</div>' +
       unscheduled.map(r => '<div class="card"><div class="card-title" style="font-size:19px">' + escapeHtml(r.titel) + '</div>' +
@@ -988,7 +1067,7 @@
       const entry = avondOn(key);
       const isToday = key === tk;
       let bodyHtml;
-      if (!entry) {
+      if (!hasMeal(entry)) {
         bodyHtml = '<div class="day-empty-label">Nog geen plan</div>';
       } else if (entry.type === 'Anders') {
         bodyHtml = '<div class="day-title">📝 ' + escapeHtml(entry.notitie || 'Anders') + '</div>';
@@ -1005,13 +1084,8 @@
         bodyHtml = '<div class="day-title">' + (cook ? '🍳 ' : '🥡 ') + escapeHtml(batchTitle(b)) + '</div>' +
           '<div class="day-sub">' + sub + '</div>';
       }
-      // waarschuwing als de agenda nu iets anders zegt dan bij het inplannen
-      let warn = '';
-      if (entry && entry.type === 'Batch' && entry.aanwezig.length && availability[key]) {
-        const nu = suggestedPresent(key).slice().sort().join(',');
-        if (nu !== entry.aanwezig.slice().sort().join(',')) warn = '<div class="day-cal"><span class="warn">⚠︎ agenda gewijzigd sinds inplannen</span></div>';
-      }
-      html += '<div class="day-row' + (entry ? ' filled' : '') + '" onclick="openDayEditor(\'' + key + '\')" style="' +
+      const warn = '';
+      html += '<div class="day-row' + (hasMeal(entry) ? ' filled' : '') + '" onclick="openDayEditor(\'' + key + '\')" style="' +
         (isToday ? 'border-color:var(--accent-light);border-style:solid;' : '') + '">' +
         '<div class="day-num-wrap"><div class="weekday">' + weekdagNaam(d) + '</div><div class="daynum">' + d.getDate() + '</div></div>' +
         '<div class="day-body">' + bodyHtml + '<div class="day-cal">' + calSummaryHtml(key) + '</div>' + warn + '</div>' +
@@ -1036,16 +1110,18 @@
       let meal = '', por = '';
       if (entry && entry.type === 'Anders') {
         meal = '📝 ' + escapeHtml(entry.notitie || 'Anders');
-      } else if (entry) {
+      } else if (entry && entry.type === 'Batch') {
         const b = batchById(entry.batchId);
         const cook = b && b.kookDatum === key;
         meal = (cook ? '🍳 ' : '🥡 ') + escapeHtml(batchTitle(b));
         por = fmtNum(entry.porties) + (cook && b ? ' van ' + fmtNum(b.porties) : '') + ' p.';
       }
-      const a = availability[key];
       let who = '';
-      if (a) who = a.weg.length ? '<div class="c-away">' + escapeHtml(a.weg.join(', ')) + ' weg</div>' : '<div class="c-home">● thuis</div>';
-      const cls = 'cal-cell' + (entry ? ' filled' : '') + (key === tk ? ' today' : '') + (key < tk ? ' past' : '');
+      if (availability[key] || (entry && entry.aanwezig.length)) {
+        const weg = awayFor(key);
+        who = weg.length ? '<div class="c-away">' + escapeHtml(weg.join(', ')) + ' weg</div>' : '<div class="c-home">● thuis</div>';
+      }
+      const cls = 'cal-cell' + (hasMeal(entry) ? ' filled' : '') + (key === tk ? ' today' : '') + (key < tk ? ' past' : '');
       html += '<div class="' + cls + '" onclick="openDayEditor(\'' + key + '\')">' +
         '<div class="c-num">' + d.getDate() + (d.getDate() === 1 || key === toDateKey(dates[0]) ? ' <span style="font-family:var(--font-body);font-size:10px;color:var(--muted-2)">' + DUTCH_MON[d.getMonth()] + '</span>' : '') + '</div>' +
         (meal ? '<div class="c-meal">' + meal + '</div>' : '') +
@@ -1071,7 +1147,7 @@
     const d = keyToDate(key);
     document.getElementById('dayEditorTitle').textContent = DUTCH_WD_FULL[d.getDay()] + ' ' + d.getDate() + ' ' + DUTCH_MON[d.getMonth()];
 
-    dayPresent = entry && entry.aanwezig.length ? entry.aanwezig.slice() : suggestedPresent(key);
+    dayPresent = presentFor(key);
     dayEatPortions = entry && entry.type === 'Batch' ? entry.porties : portionsFor(dayPresent);
     daySelectedBatchId = null; daySelectedRecipeId = null; dayEditingCookBatchId = null;
     document.getElementById('dayEditorRecipeSearch').value = '';
@@ -1079,6 +1155,7 @@
 
     let mode = restBatchesFor(key, null).length ? 'rest' : 'nieuw';
     if (entry && entry.type === 'Anders') mode = 'anders';
+    if (entry && entry.type === 'Aanwezig') mode = restBatchesFor(key, null).length ? 'rest' : 'nieuw';
     if (entry && entry.type === 'Batch') {
       const b = batchById(entry.batchId);
       if (b && b.kookDatum === key) {
@@ -1093,7 +1170,7 @@
     renderDayCal();
     setDayMode(mode);
     document.getElementById('dayEditorOverlay').style.display = 'flex';
-    if (!availability[key]) ensureAvailability([key], function() { if (dayEditorDate === key) { if (!entry) { dayPresent = suggestedPresent(key); dayEatPortions = portionsFor(dayPresent); } renderDayCal(); renderDayEditorAll(); } });
+    if (!availability[key]) ensureAvailability([key], function() { if (dayEditorDate === key) { if (!entry) { dayPresent = presentFor(key); dayEatPortions = portionsFor(dayPresent); } renderDayCal(); renderDayEditorAll(); } });
   }
 
   function renderDayCal() {
@@ -1172,15 +1249,20 @@
 
   function renderDayEditorRecipePicker() {
     const q = (document.getElementById('dayEditorRecipeSearch').value || '').trim().toLowerCase();
-    const list = recipes.filter(r => (r.status === 'Actief' || r.id === daySelectedRecipeId || (q && r.status === 'Archief')) &&
-      (!q || r.titel.toLowerCase().includes(q)))
+    // Zonder zoekterm: alleen recente keuzes (gekozen maar nog nooit gemaakt, of de afgelopen
+    // 4 weken toegevoegd/gekookt). Met zoekterm: in álle recepten zoeken.
+    const grens = addDaysKey(todayKey(), -28);
+    const recent = r => r.status === 'Actief' && (!everPlanned(r) ||
+      (lastCooked(r) && lastCooked(r) >= grens) || (r.datumToegevoegd && toDateKey(new Date(r.datumToegevoegd)) >= grens));
+    const list = recipes.filter(r => r.id === daySelectedRecipeId || (q ? r.titel.toLowerCase().includes(q) : recent(r)))
       .sort((a, b) => a.titel.localeCompare(b.titel, 'nl'));
     const el = document.getElementById('dayEditorRecipePicker');
-    el.innerHTML = !list.length ? '<div style="font-size:13px;color:var(--muted-2);padding:8px 4px">Geen recepten gevonden. Zoek ook in je archief door te typen.</div>' :
+    el.innerHTML = !list.length ? '<div style="font-size:13px;color:var(--muted-2);padding:8px 4px">' + (q ? 'Geen recepten gevonden.' : 'Geen recente recepten. Typ om in al je recepten te zoeken.') + '</div>' :
+      (q ? '' : '<div style="font-size:12px;color:var(--muted-2);padding:0 4px 2px">Recent gekozen · typ hierboven om alles te doorzoeken</div>') +
       list.map(r => {
         const sel = daySelectedRecipeId === r.id;
         return '<div class="picker-row' + (sel ? ' selected' : '') + '" onclick="pickDayRecipe(\'' + r.id + '\')">' +
-          '<span>' + escapeHtml(r.titel) + (r.status === 'Archief' ? ' (archief)' : '') + '</span>' + (sel ? CHECK_SVG : '') + '</div>';
+          '<span>' + escapeHtml(r.titel) + (r.status === 'Archief' ? ' (archief)' : r.status === 'Kandidaat' ? ' (kandidaat)' : '') + '</span>' + (sel ? CHECK_SVG : '') + '</div>';
       }).join('');
     document.getElementById('dayEditorBatchVal').textContent = fmtNum(dayBatchSize);
     const otherUse = dayEditingCookBatchId ? batchUsed(dayEditingCookBatchId, (avondOn(dayEditorDate) || {}).id) : 0;
@@ -1227,15 +1309,26 @@
   function saveDayEditor() {
     const key = dayEditorDate;
     const entry = avondOn(key);
-    const base = { datum: key, aanwezig: dayPresent.slice() };
+    const base = { datum: key };
     let chain = Promise.resolve();
 
-    if (dayMode === 'rest') {
-      if (!daySelectedBatchId) { alert('Kies een batch, of kies "Nieuw koken" of "Anders".'); return; }
+    // Wie eet mee alleen opslaan als het afwijkt van de agenda; anders volgt de avond de agenda.
+    base.aanwezig = sameSet(dayPresent, suggestedPresent(key)) ? [] : dayPresent.slice();
+    const andersNote = document.getElementById('dayEditorNotitie').value.trim();
+    const noMeal = (dayMode === 'rest' && !daySelectedBatchId) || (dayMode === 'nieuw' && !daySelectedRecipeId) || (dayMode === 'anders' && !andersNote);
+
+    if (noMeal) {
+      // Alleen 'wie eet er mee' aangepast, nog geen maaltijd gekozen.
+      if (!base.aanwezig.length) {
+        if (entry) { cleanupOrphanBatch(entry).catch(onServerError); avonden = avonden.filter(a => a.id !== entry.id); callApi('deleteAvond', { id: entry.id }).catch(onServerError); }
+        closeDayEditor(); renderAll(); return;
+      }
+      Object.assign(base, { type: 'Aanwezig', batchId: '', porties: 0, notitie: '' });
+      chain = cleanupOrphanBatch(entry);
+    } else if (dayMode === 'rest') {
       Object.assign(base, { type: 'Batch', batchId: daySelectedBatchId, porties: dayEatPortions, notitie: '' });
       if (entry && entry.batchId !== daySelectedBatchId) chain = cleanupOrphanBatch(entry);
     } else if (dayMode === 'nieuw') {
-      if (!daySelectedRecipeId) { alert('Kies een recept om te koken.'); return; }
       Object.assign(base, { type: 'Batch', porties: dayEatPortions, notitie: '' });
       if (dayEditingCookBatchId) {
         const b = batchById(dayEditingCookBatchId);
@@ -1249,7 +1342,7 @@
         });
       }
     } else {
-      Object.assign(base, { type: 'Anders', batchId: '', porties: 0, notitie: document.getElementById('dayEditorNotitie').value.trim() || 'Anders' });
+      Object.assign(base, { type: 'Anders', batchId: '', porties: 0, notitie: andersNote });
       chain = cleanupOrphanBatch(entry);
     }
 
@@ -1314,7 +1407,7 @@
 
   function toggleBatchDay(key) {
     if (bsSel[key] !== undefined) delete bsSel[key];
-    else bsSel[key] = portionsFor(suggestedPresent(key));
+    else bsSel[key] = portionsFor(presentFor(key));
     renderBatchSheet();
   }
 
@@ -1330,9 +1423,9 @@
 
     document.getElementById('batchDayList').innerHTML = bsKeys.map(key => {
       const other = avondOn(key);
-      const taken = other && !(other.type === 'Batch' && other.batchId === bsBatchId && bsBatchId);
-      const a = availability[key];
-      const who = !a ? '' : (a.weg.length ? a.weg.join(' & ') + ' weg' : 'iedereen thuis');
+      const taken = hasMeal(other) && !(other.type === 'Batch' && other.batchId === bsBatchId && bsBatchId);
+      const weg = awayFor(key);
+      const who = !availability[key] && !(other && other.aanwezig.length) ? '' : (weg.length ? weg.join(' & ') + ' weg' : 'iedereen thuis');
       const d = keyToDate(key);
       if (taken) {
         const what = other.type === 'Anders' ? other.notitie : batchTitle(batchById(other.batchId));
@@ -1340,7 +1433,7 @@
           '<div class="m-sub">al gepland: ' + escapeHtml(what) + '</div></div></div>';
       }
       const sel = bsSel[key] !== undefined;
-      const por = sel ? bsSel[key] : portionsFor(suggestedPresent(key));
+      const por = sel ? bsSel[key] : portionsFor(presentFor(key));
       return '<div class="multi-row' + (sel ? ' selected' : '') + '" onclick="toggleBatchDay(\'' + key + '\')">' +
         '<div class="box">' + (sel ? CHECK_SVG : '') + '</div>' +
         '<div class="m-main">' + weekdagNaam(d) + ' ' + d.getDate() + ' ' + DUTCH_MON[d.getMonth()] + (key === cookKey ? ' · 🍳 koken' : '') +
@@ -1372,9 +1465,11 @@
       const ops = [];
       bsKeys.forEach(key => {
         const existing = avonden.find(a => a.datum === key && a.batchId === batchId);
+        const presenceOnly = avonden.find(a => a.datum === key && a.type === 'Aanwezig');
         if (bsSel[key] !== undefined) {
-          const payload = { datum: key, type: 'Batch', batchId: batchId, porties: bsSel[key], notitie: '', aanwezig: existing && existing.porties === bsSel[key] ? existing.aanwezig : suggestedPresent(key) };
-          if (existing) payload.id = existing.id;
+          const keep = existing || presenceOnly;
+          const payload = { datum: key, type: 'Batch', batchId: batchId, porties: bsSel[key], notitie: '', aanwezig: keep ? keep.aanwezig : [] };
+          if (keep) payload.id = keep.id;
           if (!existing || existing.porties !== bsSel[key]) ops.push(() => callApi('saveAvond', payload));
         } else if (existing) {
           ops.push(() => callApi('deleteAvond', { id: existing.id }));
@@ -1556,21 +1651,24 @@
   function renderGeschiedenis() {
     document.getElementById('sortDatumBtn').classList.toggle('active', geschiedenisSort === 'datum');
     document.getElementById('sortRatingBtn').classList.toggle('active', geschiedenisSort === 'rating');
+    document.getElementById('sortKidsBtn').classList.toggle('active', geschiedenisSort === 'kids');
 
     let list;
-    if (geschiedenisSort === 'rating') {
+    if (geschiedenisSort === 'kids') {
+      list = recipes.filter(r => r.favorietKinderen).sort((a, b) => (b.rating - a.rating) || a.titel.localeCompare(b.titel, 'nl'));
+    } else if (geschiedenisSort === 'rating') {
       list = recipes.filter(r => r.rating > 0).sort((a, b) => {
         if (b.rating !== a.rating) return b.rating - a.rating;
-        return new Date(b.datumGekookt || b.datumToegevoegd || 0) - new Date(a.datumGekookt || a.datumToegevoegd || 0);
+        return (lastCooked(b) || '').localeCompare(lastCooked(a) || '');
       });
     } else {
-      list = recipes.filter(r => r.datumGekookt).sort((a, b) => new Date(b.datumGekookt) - new Date(a.datumGekookt));
+      list = recipes.filter(r => lastCooked(r)).sort((a, b) => lastCooked(b).localeCompare(lastCooked(a)));
     }
 
     const el = document.getElementById('geschiedenisList');
     if (!list.length) {
       el.innerHTML = '<div class="empty"><div class="emoji">📖</div><div class="msg">' +
-        (geschiedenisSort === 'rating' ? 'Nog geen beoordeelde recepten.' : 'Nog niets gekookt.') + '</div></div>';
+        (geschiedenisSort === 'kids' ? 'Nog geen favorieten bij de kids. Tik op het hartje bij een recept.' : geschiedenisSort === 'rating' ? 'Nog geen beoordeelde recepten.' : 'Nog niets gekookt.') + '</div></div>';
       return;
     }
     el.innerHTML = list.map(r => {
@@ -1578,7 +1676,7 @@
         (n <= r.rating ? 'var(--accent-light)' : 'var(--surface-2)') + '">' + STAR_SVG.replace('viewBox', 'width="13" height="13" fill="currentColor" stroke="currentColor" viewBox') + '</span>').join('');
       return '<div class="card" onclick="openDetail(\'' + r.id + '\')" style="cursor:pointer">' +
         '<div class="card-title" style="margin-bottom:0">' + escapeHtml(r.titel) + '</div>' +
-        '<div class="card-meta" style="margin:0">' + (r.datumGekookt ? new Date(r.datumGekookt).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }) : '') + '</div>' +
+        '<div class="card-meta" style="margin:0">' + (lastCooked(r) ? new Date(lastCooked(r) + 'T00:00:00').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short', year: 'numeric' }) : '') + '</div>' +
         '<div style="display:flex;align-items:center;gap:3px;margin-top:2px">' + stars +
         (r.favorietKinderen ? '<span class="heart-tag" style="color:var(--heart);margin-left:5px">❤</span>' : '') + '</div>' +
         '</div>';
@@ -1612,8 +1710,8 @@
 
     const linkEl = document.getElementById('detailLink');
     if (r.link) {
-      linkEl.href = r.link;
-      document.getElementById('detailLinkText').textContent = extractDomain(r.link);
+      linkEl.href = realLink(r.link);
+      document.getElementById('detailLinkText').textContent = linkLabel(r);
       linkEl.style.display = 'inline-flex';
     } else {
       linkEl.style.display = 'none';
@@ -1628,6 +1726,7 @@
     renderRating();
     updateKidsFavIcon(r.favorietKinderen);
     renderDetailActions(r);
+    updateGekooktBtn(r);
     showScreen('detail');
   }
 
@@ -1731,11 +1830,22 @@
       '</div>';
   }
 
+  function updateGekooktBtn(r) {
+    const btn = document.getElementById('gekooktBtn');
+    const today = new Date().toDateString();
+    const lc = lastCooked(r);
+    const done = r.datumGekookt && new Date(r.datumGekookt).toDateString() === today;
+    btn.textContent = done ? '✓ Vandaag gekookt' : (lc ? 'Gekookt vandaag (laatst: ' +
+      new Date(lc + 'T00:00:00').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' }) + ')' : 'Gekookt vandaag');
+    btn.disabled = !!done;
+  }
+
   function markGekooktNu() {
     const r = recipes.find(x => x.id === currentDetailId);
     r.datumGekookt = new Date().toISOString();
     callApi('updateRecipe', { id: r.id, markGekookt: true }).catch(onServerError);
     renderAll();
+    updateGekooktBtn(r);
   }
 
   function toggleArchived() {
