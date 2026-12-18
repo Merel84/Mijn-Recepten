@@ -318,6 +318,24 @@
     .set-row .p-controls { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
     .set-row .p-val { min-width: 30px; text-align: center; font-family: var(--font-heading); }
 
+    .cal-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; margin-bottom: 18px; }
+    .cal-grid .cal-hd { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted-2); text-align: center; padding-bottom: 2px; }
+    .cal-cell { min-height: 92px; border-radius: 14px; border: 1.5px dashed var(--div-mid); padding: 6px 5px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; overflow: hidden; }
+    .cal-cell.filled { border-style: solid; background: var(--surface); }
+    .cal-cell.today { border-color: var(--accent-light); border-style: solid; }
+    .cal-cell.past { opacity: .55; }
+    .cal-cell .c-num { font-family: var(--font-heading); font-size: 15px; line-height: 1; }
+    .cal-cell .c-meal { font-size: 11.5px; line-height: 1.25; color: var(--text); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; word-break: break-word; }
+    .cal-cell .c-por { font-size: 10.5px; color: var(--muted-2); }
+    .cal-cell .c-away { font-size: 10.5px; color: var(--sage-light); margin-top: auto; line-height: 1.2; }
+    .cal-cell .c-home { font-size: 10.5px; color: var(--accent-light); margin-top: auto; }
+    @media (min-width: 800px) and (hover: hover) and (pointer: fine) {
+      .cal-grid { gap: 8px; }
+      .cal-cell { min-height: 120px; padding: 10px; }
+      .cal-cell .c-meal { font-size: 13.5px; }
+      .cal-cell .c-por, .cal-cell .c-away, .cal-cell .c-home { font-size: 12px; }
+    }
+
     a.recipe-link { color: var(--accent-light); font-size: 12px; text-decoration: none; }
 
     @media (min-width: 800px) and (hover: hover) and (pointer: fine) {
@@ -382,10 +400,14 @@
       </button>
     </div>
     <button class="today-jump" id="planningTodayBtn" onclick="resetPlanningWeek()" style="display:none">Vandaag</button>
+    <div class="segmented small" style="margin-bottom:12px">
+      <button id="viewKalenderBtn" onclick="setPlanView('kalender')">Kalender</button>
+      <button id="viewLijstBtn" onclick="setPlanView('lijst')">Lijst</button>
+    </div>
     <div id="planningCalStatus" class="hint" style="margin:0 2px 12px 2px"></div>
+    <div id="planningGrid"></div>
     <div id="planningBatches"></div>
     <div id="planningUnscheduled"></div>
-    <div id="planningGrid"></div>
   </div>
 
   <!-- ===== Boodschappen ===== -->
@@ -857,6 +879,22 @@
     return avonden.filter(a => a.type === 'Batch' && a.batchId === batchId && a.id !== exceptAvondId)
       .reduce((s, a) => s + (Number(a.porties) || 0), 0);
   }
+  // Een batch is 'op' als je dat zelf aangeeft (opgeslagen als notitie 'op'), of vanzelf als hij
+  // meer dan 4 dagen oud is en er geen avonden van vandaag of later meer uit eten.
+  function batchIsOp(b) { return b.notitie === 'op'; }
+  function batchIsActive(b) {
+    if (batchIsOp(b)) return false;
+    const tk = todayKey();
+    if (b.kookDatum >= tk) return true;
+    if (avonden.some(a => a.batchId === b.id && a.datum >= tk)) return true;
+    return batchLeft(b) > 0.01 && b.kookDatum >= addDaysKey(tk, -4);
+  }
+  function markBatchOp(id) {
+    const b = batchById(id); if (!b) return;
+    b.notitie = 'op';
+    renderAll();
+    callApi('saveBatch', { id: id, notitie: 'op' }).catch(onServerError);
+  }
   function batchLeft(b, exceptAvondId) { return Math.round((b.porties - batchUsed(b.id, exceptAvondId)) * 100) / 100; }
 
   /* agenda ophalen (alleen lezen) */
@@ -910,10 +948,7 @@
 
     // Batches: alles wat nog porties over heeft, of in deze 2 weken gekookt wordt
     const tk = todayKey();
-    const shown = batches.filter(b => {
-      const left = batchLeft(b);
-      return (left > 0.01 && b.kookDatum >= addDaysKey(tk, -21)) || keys.indexOf(b.kookDatum) !== -1;
-    }).sort((a, b) => a.kookDatum < b.kookDatum ? -1 : 1);
+    const shown = batches.filter(batchIsActive).sort((a, b) => a.kookDatum < b.kookDatum ? -1 : 1);
     document.getElementById('planningBatches').innerHTML = !shown.length ? '' :
       '<div class="section-label">Batches</div>' + shown.map(b => {
         const used = batchUsed(b.id), left = batchLeft(b);
@@ -924,7 +959,8 @@
           '<div class="card-title" style="font-size:19px">' + escapeHtml(batchTitle(b)) + '</div>' +
           '<div class="card-meta"><span>' + (b.kookDatum >= tk ? 'koken ' : 'gekookt ') + shortDate(b.kookDatum) + '</span></div>' +
           '<div class="b-stats"><span class="pill">' + porLabel(b.porties) + '</span><span class="pill">' + fmtNum(used) + ' ingepland</span>' + leftPill + '</div>' +
-          '<div class="card-actions"><button class="outline" style="flex:1" onclick="openBatchSheet(\'' + b.id + '\')">Avonden kiezen</button></div>' +
+          '<div class="card-actions"><button class="outline" style="flex:1" onclick="openBatchSheet(\'' + b.id + '\')">Avonden kiezen</button>' +
+          (b.kookDatum < tk ? '<button class="outline subtle" onclick="markBatchOp(\'' + b.id + '\')">Op ✓</button>' : '') + '</div>' +
           '</div>';
       }).join('');
 
@@ -936,6 +972,13 @@
       unscheduled.map(r => '<div class="card"><div class="card-title" style="font-size:19px">' + escapeHtml(r.titel) + '</div>' +
         '<div class="card-actions"><button class="primary" style="flex:1" onclick="openNewBatchSheet(\'' + r.id + '\')">Inplannen</button>' +
         '<button class="outline subtle" onclick="openDetail(\'' + r.id + '\')">Bekijken</button></div></div>').join('');
+
+    document.getElementById('viewKalenderBtn').classList.toggle('active', planView === 'kalender');
+    document.getElementById('viewLijstBtn').classList.toggle('active', planView === 'lijst');
+    if (planView === 'kalender') {
+      document.getElementById('planningGrid').innerHTML = renderCalendarGrid(dates, tk);
+      return;
+    }
 
     let html = '';
     dates.forEach((d, i) => {
@@ -976,6 +1019,39 @@
         '</div>';
     });
     document.getElementById('planningGrid').innerHTML = html;
+  }
+
+  let planView = (function() { try { return localStorage.getItem('mr_planView') || 'kalender'; } catch (e) { return 'kalender'; } })();
+  function setPlanView(v) {
+    planView = v;
+    try { localStorage.setItem('mr_planView', v); } catch (e) {}
+    renderPlanning();
+  }
+
+  function renderCalendarGrid(dates, tk) {
+    let html = '<div class="cal-grid">' + WEEKDAGEN.map(w => '<div class="cal-hd">' + w + '</div>').join('');
+    dates.forEach(d => {
+      const key = toDateKey(d);
+      const entry = avondOn(key);
+      let meal = '', por = '';
+      if (entry && entry.type === 'Anders') {
+        meal = '📝 ' + escapeHtml(entry.notitie || 'Anders');
+      } else if (entry) {
+        const b = batchById(entry.batchId);
+        const cook = b && b.kookDatum === key;
+        meal = (cook ? '🍳 ' : '🥡 ') + escapeHtml(batchTitle(b));
+        por = fmtNum(entry.porties) + (cook && b ? ' van ' + fmtNum(b.porties) : '') + ' p.';
+      }
+      const a = availability[key];
+      let who = '';
+      if (a) who = a.weg.length ? '<div class="c-away">' + escapeHtml(a.weg.join(', ')) + ' weg</div>' : '<div class="c-home">● thuis</div>';
+      const cls = 'cal-cell' + (entry ? ' filled' : '') + (key === tk ? ' today' : '') + (key < tk ? ' past' : '');
+      html += '<div class="' + cls + '" onclick="openDayEditor(\'' + key + '\')">' +
+        '<div class="c-num">' + d.getDate() + (d.getDate() === 1 || key === toDateKey(dates[0]) ? ' <span style="font-family:var(--font-body);font-size:10px;color:var(--muted-2)">' + DUTCH_MON[d.getMonth()] + '</span>' : '') + '</div>' +
+        (meal ? '<div class="c-meal">' + meal + '</div>' : '') +
+        (por ? '<div class="c-por">' + por + '</div>' : '') + who + '</div>';
+    });
+    return html + '</div>';
   }
 
   /* ---- avond-editor ---- */
@@ -1070,7 +1146,7 @@
 
   // batches die op of vóór deze datum gekookt zijn en nog porties over hebben
   function restBatchesFor(key, exceptAvondId) {
-    return batches.filter(b => b.kookDatum <= key && b.kookDatum >= addDaysKey(key, -30) &&
+    return batches.filter(b => !batchIsOp(b) && b.kookDatum <= key && b.kookDatum >= addDaysKey(key, -5) &&
       (batchLeft(b, exceptAvondId) > 0.01 || b.id === daySelectedBatchId))
       .sort((a, b) => a.kookDatum > b.kookDatum ? -1 : 1);
   }
